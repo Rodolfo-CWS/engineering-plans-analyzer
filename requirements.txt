@@ -1,0 +1,41 @@
+# PDF Processing
+PyMuPDF==1.23.5
+camelot-py[cv]==0.10.1
+tabula-py==2.8.2
+pdf2image==1.16.3
+Pillow==10.0.0
+
+# OCR
+pytesseract==0.3.10
+
+# Data Processing
+pandas==2.1.0
+polars==0.19.0
+numpy==1.25.2
+
+# NLP and Fuzzy Matching
+spacy==3.7.2
+fuzzywuzzy==0.18.0
+python-Levenshtein==0.21.1
+
+# Web Framework
+streamlit==1.26.0
+fastapi==0.103.0
+uvicorn==0.23.2
+
+# Utilities
+pydantic==2.3.0
+python-dotenv==1.0.0
+loguru==0.7.0
+typer==0.9.0
+
+# Development
+pytest==7.4.0
+black==23.7.0
+isort==5.12.0
+mypy==1.5.1
+
+# Optional - for advanced features
+# ollama (install separately)
+# transformers==4.33.0
+# torch==2.0.1
