@@ -32,6 +32,9 @@ python -m pytest tests/test_gauge_system.py -v
 # Run simple gauge system tests (bypasses import issues)
 python test_gauge_final.py
 
+# Debug parsing for specific materials  
+python debug_real_parsing.py
+
 # Run single test method
 python -m pytest tests/test_material_parser.py::TestMaterialParser::test_parse_complete_material_entry -v
 ```
@@ -59,6 +62,7 @@ This system follows a **pipeline architecture** with four main stages:
 - **MaterialParser**: Main orchestrator that coordinates all parsing
 - **MaterialDatabase**: Knowledge base of material types and aliases
 - **DimensionParser**: Extracts dimensions with gauge support
+- **SpecializedParsers**: Type-specific parsing for PL, FB, HSS, RB materials with improved decimal handling
 - **GaugeConverter** & **DimensionClassifier**: Handle advanced gauge and measurement classification
 
 ### 3. Aggregation (`src/aggregators/`)  
@@ -69,6 +73,7 @@ This system follows a **pipeline architecture** with four main stages:
 ### 4. Web Interface (`app.py`)
 - Streamlit-based UI with multi-tab interface
 - Real-time processing with confidence controls
+- **Page-by-Page Report**: Separated dimensions display (Largo, Ancho, Espesor columns)
 - Export capabilities for multiple formats
 
 ## Critical Architecture Concepts
@@ -113,9 +118,11 @@ The project has dependency issues with fuzzywuzzy, so:
 
 ### Key Files to Understand
 - `src/parsers/material_parser.py`: Main parsing orchestrator
+- `src/parsers/specialized_parsers.py`: Type-specific parsers with decimal handling fixes
 - `src/utils/gauge_converter.py`: Gauge-to-thickness conversion logic
 - `src/utils/dimension_classifier.py`: Linear vs area vs piece classification
 - `src/aggregators/material_aggregator.py`: Smart grouping and aggregation
+- `app.py`: Streamlit interface with page-by-page dimension separation
 
 ### Common Patterns
 - All components use confidence scoring (0-1 range)
@@ -127,6 +134,9 @@ The project has dependency issues with fuzzywuzzy, so:
 - Traditional: "Tubo cuadrado 2×2.5×0.25×15" → PTR with dimensions
 - With Gauge: "PTR de 1.5"×1.5"×10.2" calibre 14" → PTR with gauge conversion
 - Sheet Metal: "Placa C10 3.2"×4.5"" → SHEET with gauge and area calculation
+- **Decimal Parsing Fixed**: "PL .250 X 9.20 X 16.88 LG." → HRS espesor=0.25, ancho=9.20, largo=16.88
+- **Flat Bar**: "FB .50 X 1.00 X 6.00 LG." → FB espesor=0.5, ancho=1.0, largo=6.0
+- **Round Bar**: ".50 DIA. x 2.50 LG." → RB espesor=0.5 (diameter), largo=2.5
 
 ### Extension Points
 - Add new material types in `MaterialDatabase`
@@ -145,3 +155,34 @@ Critical dependencies:
 Optional but recommended:
 - **fuzzywuzzy**: Better material similarity matching
 - **camelot-py**: Advanced table extraction
+
+## Recent Improvements (2025-09-04)
+
+### ✅ Decimal Parsing Fix
+Fixed critical issue where decimals starting with "." were parsed incorrectly:
+- **Before**: ".250" → 250.0, ".50" → 50.0  
+- **After**: ".250" → 0.25, ".50" → 0.5
+- **Implementation**: Added `_parse_decimal()` method to `SpecializedParsers`
+
+### ✅ Material Type Mapping
+Fixed specialized parsers not being used due to material type mismatch:
+- **Problem**: MaterialDatabase identified HRS/FB/RB, but SpecializedParsers expected PLATE/FLAT_BAR/ROUND_BAR
+- **Solution**: Added mapping in SpecializedParsers constructor
+- **Result**: Now uses high-confidence specialized parsing instead of generic fallback
+
+### ✅ Page-by-Page Dimension Separation  
+Enhanced web interface to display separated dimensions:
+- **Feature**: Page report now shows individual Largo, Ancho, Espesor columns
+- **Implementation**: Modified `display_page_breakdown()` in `app.py`
+- **Benefit**: Enables direct calculation and summation of dimensions
+
+### ✅ Round Bar Diameter Mapping
+Improved round bar handling for calculations:
+- **Feature**: Maps round bar diameter to thickness field
+- **Example**: ".50 DIA. x 2.50 LG." shows espesor=0.5, largo=2.5
+- **Benefit**: Consistent dimension handling across all material types
+
+### 🔧 Debug Tools
+Added debugging capabilities:
+- **debug_real_parsing.py**: Tests actual MaterialParser flow with sample materials
+- **Enhanced logging**: Better visibility into parsing decisions and failures
