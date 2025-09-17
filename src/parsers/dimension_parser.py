@@ -85,6 +85,26 @@ class DimensionParser:
                 return self._parse_rebar_dimensions(text)
             elif material_type == 'BOLT':
                 return self._parse_bolt_dimensions(text)
+            elif material_type == 'EVA_FOAM':
+                return self._parse_eva_foam_dimensions(text)
+            elif material_type == 'LONA_INDUSTRIAL':
+                return self._parse_lona_dimensions(text)
+            elif material_type == 'VELCRO':
+                return self._parse_velcro_dimensions(text)
+            elif material_type == 'STACKING_CAP':
+                return self._parse_stacking_cap_dimensions(text)
+            elif material_type == 'TEXTIL':
+                return self._parse_textil_dimensions(text)
+            elif material_type == 'PLASTICO_EPDM':
+                return self._parse_plastico_epdm_dimensions(text)
+            elif material_type == 'REFUERZO':
+                return self._parse_refuerzo_dimensions(text)
+            elif material_type == 'AGARRADERA':
+                return self._parse_agarradera_dimensions(text)
+            elif material_type == 'PUNTABROCA':
+                return self._parse_puntabroca_dimensions(text)
+            elif material_type == 'CANAL_FORMADO':
+                return self._parse_canal_formado_dimensions(text)
             else:
                 logger.warning(f"Unknown material type for dimension parsing: {material_type}")
                 return None
@@ -844,5 +864,244 @@ class DimensionParser:
                     original_text=text,
                     normalized_text=normalized
                 )
+        
+        return None
+    
+    def _parse_eva_foam_dimensions(self, text: str) -> Optional[ParsedDimensions]:
+        """Parse EVA FOAM dimensions: EVA FOAM COLOR NEGRO DE 184 mm x 73 mm x 923 mm"""
+        
+        patterns = [
+            r'eva\s+foam.*?(\d+\.?\d*)\s*mm\s*x\s*(\d+\.?\d*)\s*mm\s*x\s*(\d+\.?\d*)\s*mm',
+            r'(\d+\.?\d*)\s*mm\s*x\s*(\d+\.?\d*)\s*mm\s*x\s*(\d+\.?\d*)\s*mm.*eva\s+foam'
+        ]
+        
+        for pattern in patterns:
+            match = re.search(pattern, text, re.IGNORECASE)
+            if match:
+                # Convert mm to inches
+                thickness = float(match.group(1)) * self.unit_conversions['mm_to_inch']
+                width = float(match.group(2)) * self.unit_conversions['mm_to_inch'] 
+                length = float(match.group(3)) * self.unit_conversions['mm_to_inch']
+                
+                return ParsedDimensions(
+                    material_type='EVA_FOAM',
+                    dimensions={
+                        'thickness': thickness,
+                        'width': width,
+                        'length': length
+                    },
+                    units="inches",
+                    confidence=0.9,
+                    original_text=text,
+                    normalized_text=f"EVA FOAM {thickness:.3f}\" x {width:.3f}\" x {length:.3f}\""
+                )
+        
+        return None
+    
+    def _parse_lona_dimensions(self, text: str) -> Optional[ParsedDimensions]:
+        """Parse LONA dimensions: LONA INDUSTRIAL COLOR BLANCO PARA REFUERZO x 880 mm"""
+        
+        patterns = [
+            r'lona.*?(\d+\.?\d*)\s*mm',
+            r'(\d+\.?\d*)\s*mm.*lona'
+        ]
+        
+        for pattern in patterns:
+            match = re.search(pattern, text, re.IGNORECASE)
+            if match:
+                length = float(match.group(1)) * self.unit_conversions['mm_to_inch']
+                
+                return ParsedDimensions(
+                    material_type='LONA_INDUSTRIAL',
+                    dimensions={
+                        'length': length
+                    },
+                    units="inches", 
+                    confidence=0.8,
+                    original_text=text,
+                    normalized_text=f"LONA INDUSTRIAL {length:.2f}\""
+                )
+        
+        return None
+    
+    def _parse_velcro_dimensions(self, text: str) -> Optional[ParsedDimensions]:
+        """Parse VELCRO dimensions: VELCRO WITH ADHESIVE LOOP 2"x 1117 mm"""
+        
+        patterns = [
+            r'velcro.*?(\d+\.?\d*)"?\s*x\s*(\d+\.?\d*)\s*mm',
+            r'(\d+\.?\d*)"?\s*x\s*(\d+\.?\d*)\s*mm.*velcro'
+        ]
+        
+        for pattern in patterns:
+            match = re.search(pattern, text, re.IGNORECASE)
+            if match:
+                width = float(match.group(1))  # Already in inches
+                length = float(match.group(2)) * self.unit_conversions['mm_to_inch']
+                
+                return ParsedDimensions(
+                    material_type='VELCRO',
+                    dimensions={
+                        'width': width,
+                        'length': length
+                    },
+                    units="inches",
+                    confidence=0.9,
+                    original_text=text,
+                    normalized_text=f"VELCRO {width:.0f}\" x {length:.2f}\""
+                )
+        
+        return None
+    
+    def _parse_stacking_cap_dimensions(self, text: str) -> Optional[ParsedDimensions]:
+        """Parse STACKING CAP: STACKING CAP 1738-B_NH LIVONIA"""
+        
+        pattern = r'stacking\s+cap.*?(\w+[-_]\w+(?:[-_]\w+)*)'
+        match = re.search(pattern, text, re.IGNORECASE)
+        
+        if match:
+            model = match.group(1)
+            
+            return ParsedDimensions(
+                material_type='STACKING_CAP',
+                dimensions={
+                    'model': model
+                },
+                units="units",
+                confidence=0.9,
+                original_text=text,
+                normalized_text=f"STACKING CAP {model}"
+            )
+        
+        return None
+    
+    def _parse_textil_dimensions(self, text: str) -> Optional[ParsedDimensions]:
+        """Parse TEXTIL: Textil para componentes clase A"""
+        
+        pattern = r'textil.*clase\s*(\w+)'
+        match = re.search(pattern, text, re.IGNORECASE)
+        
+        if match:
+            class_type = match.group(1).upper()
+            
+            return ParsedDimensions(
+                material_type='TEXTIL',
+                dimensions={
+                    'class': class_type
+                },
+                units="units",
+                confidence=0.8,
+                original_text=text,
+                normalized_text=f"TEXTIL CLASE {class_type}"
+            )
+        
+        return None
+    
+    def _parse_plastico_epdm_dimensions(self, text: str) -> Optional[ParsedDimensions]:
+        """Parse PLASTICO EPDM: PLASTICO DE EPDM DE 1/8" x 4" x 1089 mm"""
+        
+        patterns = [
+            r'plastico.*?(\d+/\d+|\d+\.?\d*)"?\s*x\s*(\d+\.?\d*)"?\s*x\s*(\d+\.?\d*)\s*mm',
+            r'(\d+/\d+|\d+\.?\d*)"?\s*x\s*(\d+\.?\d*)"?\s*x\s*(\d+\.?\d*)\s*mm.*plastico'
+        ]
+        
+        for pattern in patterns:
+            match = re.search(pattern, text, re.IGNORECASE)
+            if match:
+                thickness = self._parse_fractional(match.group(1))
+                width = float(match.group(2))
+                length = float(match.group(3)) * self.unit_conversions['mm_to_inch']
+                
+                return ParsedDimensions(
+                    material_type='PLASTICO_EPDM',
+                    dimensions={
+                        'thickness': thickness,
+                        'width': width,
+                        'length': length
+                    },
+                    units="inches",
+                    confidence=0.9,
+                    original_text=text,
+                    normalized_text=f"PLASTICO EPDM {thickness:.3f}\" x {width:.1f}\" x {length:.2f}\""
+                )
+        
+        return None
+    
+    def _parse_refuerzo_dimensions(self, text: str) -> Optional[ParsedDimensions]:
+        """Parse REFUERZO: REFUERZO CON COSTURA"""
+        
+        if re.search(r'refuerzo.*costura', text, re.IGNORECASE):
+            return ParsedDimensions(
+                material_type='REFUERZO',
+                dimensions={
+                    'type': 'CON_COSTURA'
+                },
+                units="units",
+                confidence=0.8,
+                original_text=text,
+                normalized_text="REFUERZO CON COSTURA"
+            )
+        
+        return None
+    
+    def _parse_agarradera_dimensions(self, text: str) -> Optional[ParsedDimensions]:
+        """Parse AGARRADERA: AGARRADERA"""
+        
+        if re.search(r'agarradera', text, re.IGNORECASE):
+            return ParsedDimensions(
+                material_type='AGARRADERA',
+                dimensions={
+                    'type': 'STANDARD'
+                },
+                units="units",
+                confidence=0.8,
+                original_text=text,
+                normalized_text="AGARRADERA"
+            )
+        
+        return None
+    
+    def _parse_puntabroca_dimensions(self, text: str) -> Optional[ParsedDimensions]:
+        """Parse PUNTABROCA: PUNTABROCA 1/4\""""
+        
+        pattern = r'puntabroca\s*(\d+/\d+|\d+\.?\d*)"?'
+        match = re.search(pattern, text, re.IGNORECASE)
+        
+        if match:
+            diameter = self._parse_fractional(match.group(1))
+            
+            return ParsedDimensions(
+                material_type='PUNTABROCA',
+                dimensions={
+                    'diameter': diameter
+                },
+                units="inches",
+                confidence=0.9,
+                original_text=text,
+                normalized_text=f"PUNTABROCA {diameter:.3f}\""
+            )
+        
+        return None
+    
+    def _parse_canal_formado_dimensions(self, text: str) -> Optional[ParsedDimensions]:
+        """Parse CANAL FORMADO: CANAL FORMADO CAL.10"""
+        
+        pattern = r'canal\s+formado.*cal\.\s*(\d+)'
+        match = re.search(pattern, text, re.IGNORECASE)
+        
+        if match:
+            gauge = int(match.group(1))
+            thickness = self.gauge_converter.convert_gauge_to_thickness(gauge, 'steel')
+            
+            return ParsedDimensions(
+                material_type='CANAL_FORMADO',
+                dimensions={
+                    'gauge': gauge,
+                    'thickness': thickness if thickness else 0.0
+                },
+                units="inches",
+                confidence=0.9,
+                original_text=text,
+                normalized_text=f"CANAL FORMADO CAL.{gauge}"
+            )
         
         return None

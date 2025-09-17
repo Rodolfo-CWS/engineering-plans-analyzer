@@ -183,9 +183,11 @@ class PDFAnalyzer:
             
             logger.info(f"Page {page_num + 1}: Filtered {len(all_tables)} tables -> {len(filtered_tables)} material tables")
             
-            # Log filtering results
-            for i, (table, score) in enumerate(material_tables):
-                logger.debug(f"Table {i+1}: {score.table_type} (score: {score.score:.2f}) - {score.reasons[0] if score.reasons else 'No reason'}")
+            # Log filtering results - show what was filtered out
+            all_scores = [self.table_detector.analyze_table(table, page_num) for table in all_tables]
+            for i, score in enumerate(all_scores):
+                status = "✅ KEPT" if score.is_material_table else "❌ FILTERED"
+                logger.info(f"Table {i+1}: {status} - {score.table_type} (score: {score.score:.2f}) - {score.reasons[0] if score.reasons else 'No reason'}")
             
             return filtered_tables
         

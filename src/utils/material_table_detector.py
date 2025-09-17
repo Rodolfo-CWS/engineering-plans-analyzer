@@ -28,27 +28,14 @@ class MaterialTableDetector:
     
     def __init__(self):
         # Administrative/drawing info patterns to EXCLUDE
+        # REDUCE exclusion patterns - too many false positives
         self.exclusion_patterns = [
-            # Drawing administration
+            # Only exclude clearly administrative content
             r'checked\s+by', r'des\.\s+by', r'det\.\s+by', r'approved\s+by',
-            r'chk\s+date', r'date', r'revision', r'rev\s*\d+', r'sheet\s+\d+',
-            r'drawing\s+no', r'dwg\s+no', r'part\s+no', r'project\s+no',
-            
-            # Project/company info
+            r'drawing\s+no', r'dwg\s+no', r'project\s+no',
             r'lucid\s+motors', r'company', r'address', r'phone', r'fax',
-            r'campo\s+\d+', r'cuauht[eé]moc', r'chih', r'm[eé]xico',
-            
-            # Scale and technical drawing info
-            r'do\s+not\s+scale', r'scale\s*:', r'disc\s+level', r'tolerance',
-            r'dimensiones\s+en\s+pulgadas', r'fraccional', r'unless\s+noted',
-            
-            # View and detail labels
-            r'front\s+view', r'side\s+view', r'top\s+view', r'section\s+[a-z]',
-            r'detail\s+[a-z]', r'view\s+[a-z]', r'assembly', r'exploded',
-            
-            # Notes and specifications
-            r'general\s+notes', r'specifications', r'finish', r'material\s+spec',
-            r'heat\s+treatment', r'surface\s+finish'
+            r'do\s+not\s+scale', r'scale\s*:', r'unless\s+noted',
+            r'general\s+notes', r'specifications'
         ]
         
         # Material specification patterns to INCLUDE
@@ -119,8 +106,9 @@ class MaterialTableDetector:
                 (1 - exclusion_score) * 0.1  # Subtract exclusion impact
             )
             
-            # Determine if it's a material table (very permissive filtering for testing)
-            is_material_table = total_score > 0.2 and exclusion_score < 0.9
+            # Determine if it's a material table 
+            # Balanced approach - not too strict, not too permissive
+            is_material_table = total_score > 0.3 and exclusion_score < 0.8
             
             # Determine table type
             table_type = self._determine_table_type(

@@ -288,29 +288,102 @@ class SpecializedParsers:
     def _parse_generic(self, text: str, material_type: str) -> Optional[MaterialDimensions]:
         """
         Generic fallback parser for unrecognized patterns
+        Maps dimensions to semantic fields based on material type
         """
         # Extract any numbers from the text (including decimals starting with .)
         numbers = re.findall(r'\.?\d+\.?\d*', text)
         
         if len(numbers) >= 2:
             try:
+                values = [self._parse_decimal(num) for num in numbers]
                 dimensions = {}
-                if len(numbers) >= 3:
-                    dimensions = {
-                        'dimension1': self._parse_decimal(numbers[0]),
-                        'dimension2': self._parse_decimal(numbers[1]), 
-                        'dimension3': self._parse_decimal(numbers[2])
-                    }
+                
+                # Map dimensions to semantic fields based on material type
+                if material_type in ['PTR', 'HSS', 'ANGLE', 'ANGULO']:
+                    # Linear structural materials: width x height x thickness x length
+                    if len(values) >= 4:
+                        dimensions = {
+                            'width': values[0],
+                            'height': values[1], 
+                            'thickness': values[2],
+                            'length': values[3]
+                        }
+                    elif len(values) >= 3:
+                        dimensions = {
+                            'width': values[0],
+                            'height': values[1],
+                            'thickness': values[2]
+                        }
+                    else:
+                        dimensions = {
+                            'width': values[0],
+                            'height': values[1]
+                        }
+                        
+                elif material_type in ['PLACA', 'PLATE', 'LAMINA', 'SHEET']:
+                    # Plate materials: thickness x width x length
+                    if len(values) >= 3:
+                        dimensions = {
+                            'thickness': values[0],
+                            'width': values[1],
+                            'length': values[2]
+                        }
+                    else:
+                        dimensions = {
+                            'thickness': values[0],
+                            'width': values[1]
+                        }
+                        
+                elif material_type in ['SOLERA', 'FB', 'FLAT_BAR']:
+                    # Flat bar: thickness x width x length
+                    if len(values) >= 3:
+                        dimensions = {
+                            'thickness': values[0],
+                            'width': values[1],
+                            'length': values[2]
+                        }
+                    else:
+                        dimensions = {
+                            'thickness': values[0],
+                            'width': values[1]
+                        }
+                        
+                elif material_type in ['RB', 'ROUND_BAR']:
+                    # Round bar: diameter x length
+                    if len(values) >= 2:
+                        dimensions = {
+                            'thickness': values[0],  # diameter mapped to thickness
+                            'length': values[1]
+                        }
+                        
+                elif material_type in ['PIPE', 'TUBO']:
+                    # Pipe: diameter x length
+                    if len(values) >= 2:
+                        dimensions = {
+                            'diameter': values[0],
+                            'length': values[1]
+                        }
+                        
                 else:
-                    dimensions = {
-                        'dimension1': self._parse_decimal(numbers[0]),
-                        'dimension2': self._parse_decimal(numbers[1])
-                    }
+                    # For unknown materials, use generic fields but try to infer semantics
+                    if len(values) >= 3:
+                        # Assume: dimension1, dimension2 (larger), dimension3 (largest - likely length)
+                        sorted_values = sorted(values)
+                        dimensions = {
+                            'thickness': sorted_values[0],  # Smallest likely thickness
+                            'width': values[1] if values[1] != sorted_values[0] else sorted_values[1],
+                            'length': max(values)  # Largest likely length
+                        }
+                    else:
+                        dimensions = {
+                            'width': values[0],
+                            'length': values[1]
+                        }
                 
                 return MaterialDimensions(
                     material_type=material_type,
                     dimensions=dimensions,
-                    confidence=0.5,  # Low confidence for generic parsing
+                    confidence=0.6,  # Slightly higher confidence with semantic mapping
                     original_text=text
                 )
             except ValueError:

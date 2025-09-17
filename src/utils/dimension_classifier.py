@@ -101,6 +101,76 @@ class DimensionClassifier:
                 'unit_type': 'feet',
                 'calculation_method': 'sum_lengths',
                 'description': 'Measured by linear feet'
+            },
+            'EVA_FOAM': {
+                'measurement_type': 'area',
+                'primary_dimension': 'area',
+                'unit_type': 'square_feet',
+                'calculation_method': 'sum_areas',
+                'description': 'Measured by square feet'
+            },
+            'LONA_INDUSTRIAL': {
+                'measurement_type': 'linear',
+                'primary_dimension': 'length',
+                'unit_type': 'feet',
+                'calculation_method': 'sum_lengths',
+                'description': 'Measured by linear feet'
+            },
+            'VELCRO': {
+                'measurement_type': 'linear',
+                'primary_dimension': 'length',
+                'unit_type': 'feet',
+                'calculation_method': 'sum_lengths',
+                'description': 'Measured by linear feet'
+            },
+            'STACKING_CAP': {
+                'measurement_type': 'piece',
+                'primary_dimension': 'count',
+                'unit_type': 'pieces',
+                'calculation_method': 'sum_quantities',
+                'description': 'Counted by pieces'
+            },
+            'TEXTIL': {
+                'measurement_type': 'piece',
+                'primary_dimension': 'count',
+                'unit_type': 'pieces',
+                'calculation_method': 'sum_quantities',
+                'description': 'Counted by pieces'
+            },
+            'PLASTICO_EPDM': {
+                'measurement_type': 'linear',
+                'primary_dimension': 'length',
+                'unit_type': 'feet',
+                'calculation_method': 'sum_lengths',
+                'description': 'Measured by linear feet'
+            },
+            'REFUERZO': {
+                'measurement_type': 'piece',
+                'primary_dimension': 'count',
+                'unit_type': 'pieces',
+                'calculation_method': 'sum_quantities',
+                'description': 'Counted by pieces'
+            },
+            'AGARRADERA': {
+                'measurement_type': 'piece',
+                'primary_dimension': 'count',
+                'unit_type': 'pieces',
+                'calculation_method': 'sum_quantities',
+                'description': 'Counted by pieces'
+            },
+            'PUNTABROCA': {
+                'measurement_type': 'piece',
+                'primary_dimension': 'count',
+                'unit_type': 'pieces',
+                'calculation_method': 'sum_quantities',
+                'description': 'Counted by pieces'
+            },
+            'CANAL_FORMADO': {
+                'measurement_type': 'linear',
+                'primary_dimension': 'length',
+                'unit_type': 'feet',
+                'calculation_method': 'sum_lengths',
+                'description': 'Measured by linear feet'
             }
         }
         
@@ -365,7 +435,11 @@ class DimensionClassifier:
         dim_parts = []
         for key in sorted(key_dimensions.keys()):
             value = key_dimensions[key]
-            dim_parts.append(f"{key}:{value:.3f}")
+            # Format numeric values with precision, strings as-is
+            if isinstance(value, (int, float)):
+                dim_parts.append(f"{key}:{value:.3f}")
+            else:
+                dim_parts.append(f"{key}:{value}")
         
         return f"{material_type}_{classification.measurement_type}_{'_'.join(dim_parts)}"
     

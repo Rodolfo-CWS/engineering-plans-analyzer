@@ -6,13 +6,49 @@ import pandas as pd
 from pathlib import Path
 import tempfile
 import os
+import io
+import json
 from typing import List, Dict, Optional
 
 # Import our components
-from src.analyzers.pdf_analyzer import PDFAnalyzer
-from src.parsers.material_parser import MaterialParser
-from src.aggregators.material_aggregator import MaterialAggregator
 from src.aggregators.report_generator import ReportGenerator
+# AI extractor
+from src.ai_extractors.deepseek_extractor import DeepSeekExtractor
+
+
+def convert_dimension(value_inches: float, target_unit: str) -> float:
+    """Convert dimension from inches to target unit"""
+    if value_inches is None:
+        return None
+    
+    if target_unit == "Pulgadas":
+        return value_inches
+    elif target_unit == "Milímetros":
+        return value_inches * 25.4  # 1 inch = 25.4 mm
+    elif target_unit == "Metros":
+        return value_inches * 0.0254  # 1 inch = 0.0254 m
+    else:
+        return value_inches
+
+
+def get_unit_label(unit_system: str) -> str:
+    """Get the unit label for display"""
+    unit_map = {
+        "Pulgadas": "pulg",
+        "Milímetros": "mm", 
+        "Metros": "m"
+    }
+    return unit_map.get(unit_system, "pulg")
+
+
+def get_decimal_places(unit_system: str) -> int:
+    """Get appropriate decimal places for each unit system"""
+    decimal_map = {
+        "Pulgadas": 3,
+        "Milímetros": 1,
+        "Metros": 4
+    }
+    return decimal_map.get(unit_system, 3)
 
 
 def main():
@@ -53,155 +89,300 @@ def main():
             st.metric("Materiales encontrados", stats.get('materials_found', 0))
     
     # Main content area
-    tabs = st.tabs(["Cargar PDF", "Análisis", "Resultados", "Reportes"])
-    
+    tabs = st.tabs(["Análisis", "Resultados", "Reportes"])
+
     with tabs[0]:
-        handle_pdf_upload(confidence_threshold)
-    
+        render_ai_analysis()
+
     with tabs[1]:
-        handle_analysis(show_debug)
-    
-    with tabs[2]:
         display_results()
-    
-    with tabs[3]:
+
+    with tabs[2]:
         generate_reports()
 
 
-def handle_pdf_upload(confidence_threshold: float):
-    """Handle PDF file upload and initial processing"""
-    
-    st.header("Cargar Archivo PDF")
-    
+def render_ai_analysis():
+    """Simple AI analysis interface"""
+    st.header("Análisis IA de Dibujos Técnicos")
+    st.markdown("Carga un archivo PDF y analízalo automáticamente con DeepSeek AI")
+
+    # File uploader
     uploaded_file = st.file_uploader(
-        "Selecciona un archivo PDF de dibujos técnicos",
+        "Selecciona un archivo PDF",
         type=['pdf'],
         help="Carga archivos PDF que contengan listas de materiales o planos técnicos"
     )
-    
+
     if uploaded_file is not None:
-        # Save uploaded file temporarily
+        # Save file temporarily
         with tempfile.NamedTemporaryFile(delete=False, suffix='.pdf') as tmp_file:
             tmp_file.write(uploaded_file.read())
             tmp_path = tmp_file.name
-        
-        st.success(f"Archivo cargado: {uploaded_file.name}")
-        
-        # Store file info in session state
-        st.session_state.uploaded_file = {
-            'name': uploaded_file.name,
-            'path': tmp_path,
-            'confidence_threshold': confidence_threshold
-        }
-        
-        # Display file info
-        col1, col2 = st.columns(2)
-        with col1:
-            st.info(f"**Archivo:** {uploaded_file.name}")
-            st.info(f"**Tamaño:** {uploaded_file.size / 1024:.1f} KB")
-        
-        with col2:
-            st.info(f"**Umbral de confianza:** {confidence_threshold}")
-        
-        if st.button("Iniciar Análisis", type="primary"):
-            st.session_state.start_analysis = True
-            st.rerun()
+
+        st.success(f"Archivo cargado: {uploaded_file.name} ({uploaded_file.size / 1024:.1f} KB)")
+
+        # Analysis button
+        if st.button("Analizar con IA", type="primary", width="stretch"):
+            with st.spinner("Analizando con DeepSeek AI..."):
+                try:
+                    # Initialize DeepSeek extractor
+                    extractor = DeepSeekExtractor()
+
+                    # Extract materials
+                    result = extractor.process_pdf(tmp_path)
+
+                    # Convert to structured table with dimensions
+                    df = extractor.convert_to_structured_table(result)
+
+                    # Store results in session state (both formats for compatibility)
+                    st.session_state.ai_results = result
+                    st.session_state.ai_analysis_results = {
+                        'ai_results': result,
+                        'structured_table': df,
+                        'file_name': uploaded_file.name
+                    }
+
+                    # Display results
+                    st.success(f"Análisis completado! Encontrados {len(result.materials)} materiales")
+
+                    # Show summary
+                    col1, col2, col3 = st.columns(3)
+                    with col1:
+                        st.metric("Materiales encontrados", result.total_materials_found)
+                    with col2:
+                        st.metric("Costo de análisis", f"${result.total_cost_usd:.4f}")
+                    with col3:
+                        st.metric("Tiempo de procesamiento", f"{result.processing_time_seconds:.1f}s")
+
+                    # Display materials table
+                    if result.materials:
+                        col1, col2 = st.columns([3, 1])
+                        with col1:
+                            st.subheader("Materiales Extraídos")
+                        with col2:
+                            if st.button("Resetear Tabla", help="Resetea la tabla si hay problemas de edición"):
+                                if 'editor_data_main' in st.session_state:
+                                    del st.session_state.editor_data_main
+                                st.rerun()
+
+                        # Make dimensions editable with improved state management
+                        try:
+                            # Initialize safe DataFrame with proper types
+                            if 'editor_data_main' not in st.session_state:
+                                df_safe = df.copy()
+                                # Convert dimension columns to float and handle NaN/None values
+                                for col in ['Largo', 'Ancho', 'Espesor']:
+                                    if col in df_safe.columns:
+                                        df_safe[col] = pd.to_numeric(df_safe[col], errors='coerce').fillna(0.0)
+                                        # Ensure column is explicitly float type
+                                        df_safe[col] = df_safe[col].astype(float)
+                                st.session_state.editor_data_main = df_safe
+
+                            # Use session state data for editor
+                            edited_df = st.data_editor(
+                                st.session_state.editor_data_main,
+                                column_config={
+                                    "Largo": st.column_config.NumberColumn(
+                                        "Largo (pulg)",
+                                        help="Largo del material en pulgadas",
+                                        format="%.3f",
+                                        min_value=0.0,
+                                        max_value=1000.0,
+                                        step=0.001
+                                    ),
+                                    "Ancho": st.column_config.NumberColumn(
+                                        "Ancho (pulg)",
+                                        help="Ancho del material en pulgadas",
+                                        format="%.3f",
+                                        min_value=0.0,
+                                        max_value=1000.0,
+                                        step=0.001
+                                    ),
+                                    "Espesor": st.column_config.NumberColumn(
+                                        "Espesor (pulg)",
+                                        help="Espesor del material en pulgadas",
+                                        format="%.3f",
+                                        min_value=0.0,
+                                        max_value=100.0,
+                                        step=0.001
+                                    )
+                                },
+                                use_container_width=True,
+                                hide_index=True,
+                                num_rows="fixed",
+                                key="materials_editor_main"
+                            )
+
+                            # Update session state with edited data
+                            st.session_state.editor_data_main = edited_df
+
+                        except Exception as e:
+                            st.error(f"Error al mostrar la tabla editable: {str(e)}")
+                            # Fallback to simple dataframe
+                            st.dataframe(df, use_container_width=True)
+                            edited_df = df
+                            # Clear problematic session state
+                            if 'editor_data_main' in st.session_state:
+                                del st.session_state.editor_data_main
+
+                        # Store edited data in session state
+                        st.session_state.edited_materials = edited_df
+
+                        # Export options with edited data
+                        csv = edited_df.to_csv(index=False)
+                        st.download_button(
+                            label="Descargar CSV",
+                            data=csv,
+                            file_name=f"{uploaded_file.name}_materiales.csv",
+                            mime="text/csv"
+                        )
+
+                except Exception as e:
+                    st.error(f"Error durante el análisis: {str(e)}")
+                finally:
+                    # Clean up temp file
+                    if os.path.exists(tmp_path):
+                        os.unlink(tmp_path)
+
+# Classical analysis functions removed - using only AI analysis now
 
 
-def handle_analysis(show_debug: bool):
-    """Handle PDF analysis process"""
+def handle_ai_analysis(show_debug: bool):
+    """Handle AI-powered analysis"""
     
-    st.header("Análisis de Documento")
+    st.subheader("🤖 Análisis con Inteligencia Artificial")
     
-    if 'uploaded_file' not in st.session_state:
-        st.warning("Primero debes cargar un archivo PDF en la pestaña 'Cargar PDF'")
-        return
-    
-    if 'start_analysis' not in st.session_state:
-        st.info("Ve a la pestaña 'Cargar PDF' y haz clic en 'Iniciar Análisis'")
-        return
-    
-    # Run analysis
     file_info = st.session_state.uploaded_file
     
-    with st.spinner("Procesando archivo PDF..."):
+    with st.spinner("Procesando PDF con IA DeepSeek... ⏳"):
+        progress_bar = st.progress(0)
+        status_text = st.empty()
+        
         try:
-            results = run_pdf_analysis(
-                file_info['path'], 
-                file_info['confidence_threshold'],
-                show_debug
-            )
+            # Initialize AI extractor
+            ai_extractor = DeepSeekExtractor()
+            status_text.text("Inicializando extractor IA...")
+            progress_bar.progress(10)
             
-            if results:
-                st.session_state.analysis_results = results
-                st.success("Análisis completado exitosamente")
-                
-                # Update session stats
-                if 'session_stats' not in st.session_state:
-                    st.session_state.session_stats = {}
-                
-                stats = st.session_state.session_stats
-                stats['pdfs_processed'] = stats.get('pdfs_processed', 0) + 1
-                stats['pages_analyzed'] = len(results['page_analyses'])
-                stats['materials_found'] = len(results['aggregated_materials'])
-            else:
-                st.error("Error durante el análisis")
-                
+            # Process PDF
+            status_text.text("Extrayendo materiales con IA...")
+            progress_bar.progress(30)
+            
+            ai_results = ai_extractor.process_pdf(file_info['path'])
+            progress_bar.progress(80)
+            
+            # Convert to structured table
+            status_text.text("Generando tabla estructurada...")
+            structured_table = ai_extractor.convert_to_structured_table(ai_results)
+            progress_bar.progress(100)
+            
+            # Store results in session state
+            st.session_state.ai_analysis_results = {
+                'ai_results': ai_results,
+                'structured_table': structured_table,
+                'file_name': file_info['name']
+            }
+            
+            status_text.empty()
+            progress_bar.empty()
+            
+            # Display success message
+            st.success("✅ Análisis con IA completado exitosamente")
+            
+            # Display results summary
+            display_ai_results_summary(ai_results, structured_table, show_debug)
+            
         except Exception as e:
-            st.error(f"Error: {str(e)}")
+            st.error(f"❌ Error en análisis con IA: {str(e)}")
             if show_debug:
                 st.exception(e)
-    
-    # Display analysis progress and results
-    if 'analysis_results' in st.session_state:
-        display_analysis_summary(st.session_state.analysis_results, show_debug)
 
 
-def run_pdf_analysis(pdf_path: str, confidence_threshold: float, show_debug: bool) -> Optional[Dict]:
-    """Run the complete PDF analysis pipeline"""
+def display_ai_results_summary(ai_results, structured_table, show_debug: bool):
+    """Display AI analysis results summary"""
     
-    try:
-        # Step 1: PDF Analysis
-        pdf_analyzer = PDFAnalyzer(confidence_threshold=confidence_threshold)
-        if not pdf_analyzer.load_pdf(pdf_path):
-            return None
+    # Key metrics
+    col1, col2, col3, col4 = st.columns(4)
+    
+    with col1:
+        st.metric("📄 Páginas Procesadas", ai_results.total_pages_processed)
+    
+    with col2:
+        st.metric("🔧 Materiales Encontrados", ai_results.total_materials_found)
+    
+    with col3:
+        st.metric("⏱️ Tiempo (segundos)", f"{ai_results.processing_time_seconds:.1f}")
+    
+    with col4:
+        st.metric("💰 Costo IA (USD)", f"${ai_results.total_cost_usd:.4f}")
+    
+    # Show errors if any
+    if ai_results.errors:
+        st.warning(f"⚠️ Se encontraron {len(ai_results.errors)} errores durante el procesamiento:")
+        for error in ai_results.errors:
+            st.write(f"• {error}")
+    
+    # Display extracted materials
+    st.subheader("📋 Materiales Extraídos")
+    
+    if not structured_table.empty:
+        st.dataframe(structured_table, use_container_width=True)
         
-        page_analyses = pdf_analyzer.analyze_all_pages()
+        # Download options
+        st.subheader("💾 Descargar Resultados")
+        col1, col2, col3 = st.columns(3)
         
-        # Step 2: Material Parsing
-        material_parser = MaterialParser()
-        parsed_materials = []
+        with col1:
+            csv_data = structured_table.to_csv(index=False, encoding='utf-8')
+            st.download_button(
+                label="📊 Descargar CSV",
+                data=csv_data,
+                file_name="materiales_ai_extraction.csv",
+                mime="text/csv"
+            )
         
-        for analysis in page_analyses:
-            for table in analysis.tables:
-                for _, row in table.iterrows():
-                    row_data = [str(cell) for cell in row.values if str(cell).strip()]
-                    material = material_parser.parse_table_row(row_data)
-                    if material:
-                        parsed_materials.append((material, analysis.page_number))
+        with col2:
+            # Excel download
+            import io
+            buffer = io.BytesIO()
+            with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
+                structured_table.to_excel(writer, sheet_name='Materiales', index=False)
+            
+            st.download_button(
+                label="📑 Descargar Excel",
+                data=buffer.getvalue(),
+                file_name="materiales_ai_extraction.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
         
-        # Step 3: Aggregation
-        aggregator = MaterialAggregator()
-        aggregated_materials = aggregator.aggregate_materials(parsed_materials)
-        
-        # Step 4: Generate statistics
-        summary_stats = aggregator.generate_summary_statistics(aggregated_materials)
-        anomalies = aggregator.detect_anomalies(aggregated_materials)
-        
-        # Clean up
-        pdf_analyzer.close()
-        
-        return {
-            'page_analyses': page_analyses,
-            'parsed_materials': parsed_materials,
-            'aggregated_materials': aggregated_materials,
-            'summary_stats': summary_stats,
-            'anomalies': anomalies
-        }
-        
-    except Exception as e:
-        st.error(f"Error en análisis: {str(e)}")
-        return None
+        with col3:
+            import json
+            json_data = structured_table.to_json(orient='records', indent=2)
+            st.download_button(
+                label="🔗 Descargar JSON",
+                data=json_data,
+                file_name="materiales_ai_extraction.json",
+                mime="application/json"
+            )
+    else:
+        st.warning("No se encontraron materiales en el PDF")
+    
+    # Debug information
+    if show_debug:
+        with st.expander("🔍 Información de Debug"):
+            st.write("**Configuración IA:**")
+            st.write(f"- Modelo: deepseek-chat")
+            st.write(f"- API: DeepSeek")
+            st.write(f"- Costo input: $0.14/1M tokens")
+            st.write(f"- Costo output: $0.28/1M tokens")
+            
+            st.write("**Materiales por Página:**")
+            page_counts = {}
+            for material in ai_results.materials:
+                page_counts[material.page_number] = page_counts.get(material.page_number, 0) + 1
+            
+            for page, count in sorted(page_counts.items()):
+                st.write(f"- Página {page}: {count} materiales")
 
 
 def display_analysis_summary(results: Dict, show_debug: bool):
@@ -250,43 +431,183 @@ def display_analysis_summary(results: Dict, show_debug: bool):
 
 def display_results():
     """Display detailed analysis results"""
-    
+
     st.header("Resultados Detallados")
-    
+
+    # Check for AI analysis results first
+    if 'ai_analysis_results' in st.session_state:
+        st.subheader("📋 Resultados de Análisis IA")
+        ai_results = st.session_state.ai_analysis_results
+        structured_table = ai_results['structured_table']
+
+        if not structured_table.empty:
+            # Display options
+            col1, col2 = st.columns([2, 1])
+            with col1:
+                unit_system = st.selectbox(
+                    "Unidades de dimensiones:",
+                    ["Pulgadas", "Milímetros", "Metros"],
+                    index=0
+                )
+
+            with col2:
+                sort_by = st.selectbox(
+                    "Ordenar por:",
+                    ["Página", "Cantidad", "Tipo Material"],
+                    index=0
+                )
+
+            # Sort the dataframe
+            if sort_by == "Página":
+                structured_table = structured_table.sort_values('Página')
+            elif sort_by == "Cantidad":
+                structured_table = structured_table.sort_values('Cantidad', ascending=False)
+            elif sort_by == "Tipo Material":
+                structured_table = structured_table.sort_values('Descripción')
+
+            # Display AI results with editable dimensions
+            col1, col2 = st.columns([3, 1])
+            with col1:
+                st.subheader(f"📊 Materiales Encontrados por IA ({len(structured_table)} materiales)")
+            with col2:
+                if st.button("🔄 Resetear Tabla", help="Resetea la tabla si hay problemas de edición", key="reset_results"):
+                    if 'editor_data_results' in st.session_state:
+                        del st.session_state.editor_data_results
+                    st.rerun()
+
+            # Make dimensions editable with improved state management
+            try:
+                # Initialize safe DataFrame with proper types
+                if 'editor_data_results' not in st.session_state:
+                    table_safe = structured_table.copy()
+                    # Convert dimension columns to float and handle NaN/None values
+                    for col in ['Largo', 'Ancho', 'Espesor']:
+                        if col in table_safe.columns:
+                            table_safe[col] = pd.to_numeric(table_safe[col], errors='coerce').fillna(0.0)
+                            # Ensure column is explicitly float type
+                            table_safe[col] = table_safe[col].astype(float)
+                    st.session_state.editor_data_results = table_safe
+
+                # Use session state data for editor
+                edited_df = st.data_editor(
+                    st.session_state.editor_data_results,
+                    column_config={
+                        "Largo": st.column_config.NumberColumn(
+                            "Largo (pulg)",
+                            help="Largo del material en pulgadas",
+                            format="%.3f",
+                            min_value=0.0,
+                            max_value=1000.0,
+                            step=0.001
+                        ),
+                        "Ancho": st.column_config.NumberColumn(
+                            "Ancho (pulg)",
+                            help="Ancho del material en pulgadas",
+                            format="%.3f",
+                            min_value=0.0,
+                            max_value=1000.0,
+                            step=0.001
+                        ),
+                        "Espesor": st.column_config.NumberColumn(
+                            "Espesor (pulg)",
+                            help="Espesor del material en pulgadas",
+                            format="%.3f",
+                            min_value=0.0,
+                            max_value=100.0,
+                            step=0.001
+                        )
+                    },
+                    use_container_width=True,
+                    hide_index=True,
+                    num_rows="fixed",
+                    key="materials_editor_results"
+                )
+
+                # Update session state with edited data
+                st.session_state.editor_data_results = edited_df
+
+            except Exception as e:
+                st.error(f"Error al mostrar la tabla editable: {str(e)}")
+                # Fallback to simple dataframe
+                st.dataframe(structured_table, use_container_width=True)
+                edited_df = structured_table
+                # Clear problematic session state
+                if 'editor_data_results' in st.session_state:
+                    del st.session_state.editor_data_results
+
+            # Store edited data in session state
+            st.session_state.edited_materials = edited_df
+
+            # Export options with edited data
+            st.subheader("💾 Exportar Resultados")
+            col1, col2, col3 = st.columns(3)
+
+            with col1:
+                csv = edited_df.to_csv(index=False)
+                st.download_button(
+                    label="📊 Descargar CSV",
+                    data=csv,
+                    file_name=f"{ai_results['file_name']}_editado.csv",
+                    mime="text/csv"
+                )
+
+            with col2:
+                # Excel download
+                import io
+                buffer = io.BytesIO()
+                with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
+                    edited_df.to_excel(writer, sheet_name='Materiales', index=False)
+
+                st.download_button(
+                    label="📑 Descargar Excel",
+                    data=buffer.getvalue(),
+                    file_name=f"{ai_results['file_name']}_editado.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                )
+
+            with col3:
+                import json
+                json_data = edited_df.to_json(orient='records', indent=2)
+                st.download_button(
+                    label="🔗 Descargar JSON",
+                    data=json_data,
+                    file_name=f"{ai_results['file_name']}_editado.json",
+                    mime="application/json"
+                )
+        else:
+            st.warning("No se encontraron materiales en el análisis IA.")
+        return
+
+    # Fallback to traditional analysis results
     if 'analysis_results' not in st.session_state:
         st.warning("No hay resultados disponibles. Ejecuta el análisis primero.")
         return
-    
+
     results = st.session_state.analysis_results
     aggregated_materials = results['aggregated_materials']
-    
+
     if not aggregated_materials:
         st.warning("No se encontraron materiales en el documento.")
         return
-    
+
     # Display options
-    col1, col2 = st.columns([3, 1])
+    col1, col2 = st.columns([2, 1])
     with col1:
-        view_mode = st.selectbox(
-            "Vista:",
-            ["Resumen por Material", "Lista Detallada", "Por Páginas"],
+        unit_system = st.selectbox(
+            "Unidades de dimensiones:",
+            ["Pulgadas", "Milímetros", "Metros"],
             index=0
         )
-    
+
     with col2:
         sort_by = st.selectbox(
             "Ordenar por:",
             ["Cantidad", "Espesor", "Tipo", "Confianza"],
             index=0
         )
-    
-    # Display based on view mode
-    if view_mode == "Resumen por Material":
-        display_material_summary(aggregated_materials, sort_by)
-    elif view_mode == "Lista Detallada":
-        display_detailed_list(aggregated_materials, sort_by)
-    elif view_mode == "Por Páginas":
-        display_page_breakdown(results['page_analyses'])
+
+    # Always display page breakdown
+    display_page_breakdown(results['page_analyses'], unit_system)
 
 
 def display_material_summary(aggregated_materials: Dict, sort_by: str):
@@ -398,10 +719,12 @@ def display_detailed_list(aggregated_materials: Dict, sort_by: str):
         st.warning("No hay datos detallados disponibles.")
 
 
-def display_page_breakdown(page_analyses: List):
+def display_page_breakdown(page_analyses: List, unit_system: str = "Pulgadas"):
     """Display page-by-page breakdown with separated dimensions"""
     
     st.subheader("Análisis por Página")
+    
+# Removed material database initialization
     
     # Get processed materials from session state
     if 'analysis_results' in st.session_state:
@@ -421,17 +744,27 @@ def display_page_breakdown(page_analyses: List):
                     for material_info in materials_in_page:
                         # Extract separated dimensions
                         dimensions = material_info['dimensions']
-                        largo = _extract_dimension_value(dimensions, ['length']) 
-                        ancho = _extract_dimension_value(dimensions, ['width'])
-                        espesor = _extract_dimension_value(dimensions, ['thickness', 'gauge_thickness', 'wall_thickness'])
+                        largo_inches = _extract_dimension_value(dimensions, ['length']) 
+                        ancho_inches = _extract_dimension_value(dimensions, ['width'])
+                        espesor_inches = _extract_dimension_value(dimensions, ['thickness', 'gauge_thickness', 'wall_thickness'])
+                        
+                        # Convert only Largo and Ancho to selected unit system
+                        largo_converted = convert_dimension(largo_inches, unit_system)
+                        ancho_converted = convert_dimension(ancho_inches, unit_system)
+                        # Keep Espesor always in inches
+                        espesor_converted = espesor_inches
+                        
+                        # Get appropriate labels and decimal places for Largo/Ancho
+                        unit_label = get_unit_label(unit_system)
+                        decimal_places = get_decimal_places(unit_system)
                         
                         df_data.append({
                             'Tipo Material': material_info['material_type'],
                             'Descripción Original': material_info['original_text'],
                             'Cantidad': material_info['quantity'],
-                            'Largo (pulg)': round(largo, 3) if largo else None,
-                            'Ancho (pulg)': round(ancho, 3) if ancho else None, 
-                            'Espesor (pulg)': round(espesor, 4) if espesor else None,
+                            f'Largo ({unit_label})': round(largo_converted, decimal_places) if largo_converted else None,
+                            f'Ancho ({unit_label})': round(ancho_converted, decimal_places) if ancho_converted else None, 
+                            'Espesor (pulg)': round(espesor_converted, 4) if espesor_converted else None,
                             'Confianza': f"{material_info['confidence']:.1%}"
                         })
                     
@@ -470,9 +803,48 @@ def _create_page_materials_breakdown(aggregated_materials: Dict):
 
 def _extract_dimension_value(dimensions: Dict[str, float], dimension_keys: List[str]) -> float:
     """Extract dimension value from dimensions dict using priority list"""
+    # First try the specific named fields
     for key in dimension_keys:
         if key in dimensions and dimensions[key] is not None:
             return dimensions[key]
+    
+    # If no specific fields found, try to map from generic dimension fields
+    # based on the context of what we're looking for
+    if not dimensions:
+        return None
+        
+    # Special handling for different dimension types
+    if 'length' in dimension_keys:
+        # For length, try dimension3 (usually length in our patterns), then dimension1
+        for fallback_key in ['dimension3', 'dimension1', 'length']:
+            if fallback_key in dimensions and dimensions[fallback_key] is not None:
+                # Skip very small values that are likely thickness/gauge
+                if dimensions[fallback_key] > 1.0:  # Assume length > 1 inch
+                    return dimensions[fallback_key]
+    
+    elif 'width' in dimension_keys:
+        # For width, try dimension2 (usually width), then dimension1
+        for fallback_key in ['dimension2', 'dimension1', 'width']:
+            if fallback_key in dimensions and dimensions[fallback_key] is not None:
+                # Skip very small values that are likely thickness
+                if dimensions[fallback_key] > 0.5:  # Assume width > 0.5 inch
+                    return dimensions[fallback_key]
+    
+    elif any(key in ['thickness', 'gauge_thickness', 'wall_thickness'] for key in dimension_keys):
+        # For thickness, try specific thickness fields first, then smallest dimension
+        for fallback_key in ['thickness', 'wall_thickness', 'gauge_thickness']:
+            if fallback_key in dimensions and dimensions[fallback_key] is not None:
+                return dimensions[fallback_key]
+        
+        # If no specific thickness, find the smallest dimension value
+        dimension_values = []
+        for key, value in dimensions.items():
+            if key.startswith('dimension') and value is not None and value > 0:
+                dimension_values.append(value)
+        
+        if dimension_values:
+            return min(dimension_values)  # Smallest is likely thickness
+    
     return None
 
 

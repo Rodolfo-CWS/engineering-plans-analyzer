@@ -1,0 +1,34 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pytest tests/test_gauge_system.py -v)",
+      "Bash(python test_gauge_simple.py)",
+      "Bash(python test:*)",
+      "Bash(python:*)",
+      "Bash(pip install:*)",
+      "Bash(streamlit run:*)",
+      "Bash(timeout:*)",
+      "Bash(playwright install:*)",
+      "Read(c:\\Users\\SDS\\Downloads/**)",
+      "Read(c:\\Users\\SDS\\Downloads/**)",
+      "Read(c:\\Users\\SDS\\Downloads/**)",
+      "Read(c:\\Users\\SDS\\Downloads/**)",
+      "Read(c:\\Users\\SDS\\Downloads/**)",
+      "Read(c:\\Users\\SDS\\Downloads/**)",
+      "Read(C:\\Users\\SDS\\Downloads/**)",
+      "Bash(git init:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git config:*)",
+      "Read(C:\\Users\\SDS\\Downloads/**)",
+      "Read(C:\\Users\\SDS\\Downloads/**)",
+      "Read(C:\\Users\\SDS\\Downloads/**)",
+      "Bash(del test_classification.py)",
+      "Read(//c/Users/SDS/Downloads/**)",
+      "Bash(del test_bmw_pdf.py)",
+      "Bash(del test_enhanced_system.py test_final_enhanced.py check_csv.py)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}

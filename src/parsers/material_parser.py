@@ -66,7 +66,7 @@ class MaterialParser:
                 logger.warning(f"Could not identify material type: {text}")
                 return self._create_fallback_material(text, quantity)
             
-            # Step 2: Try specialized parser first, then fallback to generic
+            # Step 2: Extract detailed dimensions
             specialized_result = self.specialized_parsers.parse_material(cleaned_text, material_type)
             
             if specialized_result:
@@ -467,3 +467,4 @@ class MaterialParser:
                 'parsing_failed': True
             }
         )
+    
