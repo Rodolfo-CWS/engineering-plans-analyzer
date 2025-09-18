@@ -26,7 +26,8 @@
       "Bash(del test_classification.py)",
       "Read(//c/Users/SDS/Downloads/**)",
       "Bash(del test_bmw_pdf.py)",
-      "Bash(del test_enhanced_system.py test_final_enhanced.py check_csv.py)"
+      "Bash(del test_enhanced_system.py test_final_enhanced.py check_csv.py)",
+      "Bash(del test_enhanced_system.py test_final_enhanced.py check_csv.py test_bmw_pdf.py test_classification.py)"
     ],
     "deny": [],
     "ask": []
