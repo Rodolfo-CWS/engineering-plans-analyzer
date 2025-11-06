@@ -3,6 +3,7 @@ DeepSeek AI Extractor - AI-powered material extraction using DeepSeek API
 """
 import json
 import logging
+import re
 import requests
 import time
 from typing import List, Dict, Optional, Tuple
@@ -10,18 +11,35 @@ from dataclasses import dataclass
 import fitz  # PyMuPDF
 
 from ..utils.logger import get_logger
+from ..utils.extraction_validator import extraction_validator
+from ..classifiers.material_classifier import MaterialClassifier, MaterialClassification
+from ..extractors.dimension_extractor import DimensionExtractor, ExtractedDimensions
 
 logger = get_logger(__name__)
 
 
 @dataclass
 class AIExtractedMaterial:
-    """Single material extracted by AI"""
+    """Single material extracted by AI with enhanced classification"""
     id: str
     description: str
     quantity: Optional[float] = None
     page_number: int = 1
     confidence: float = 1.0
+
+    # Nueva información de clasificación
+    material_type: Optional[str] = None  # PTR, LAMINA, etc.
+    is_known_material: bool = False      # Si está en tabla CWS
+    measurement_type: str = "pieza"      # lineal, area, pieza
+
+    # Dimensiones extraídas
+    largo: Optional[float] = None
+    ancho: Optional[float] = None
+    espesor: Optional[float] = None
+
+    # Metadatos adicionales
+    dimension_confidence: float = 0.0
+    classification_confidence: float = 0.0
 
 
 @dataclass
@@ -56,15 +74,20 @@ class DeepSeekExtractor:
             self.model = "deepseek-chat"
             self.use_openrouter = False
             logger.info("Using DeepSeek direct API")
-        
+
         # Pricing (per 1M tokens)
         self.input_cost_per_1m = 0.14  # USD
         self.output_cost_per_1m = 0.28  # USD
-        
+
         # Request settings
         self.max_retries = 3
         self.retry_delay = 1.0
         self.timeout = 30
+
+        # Initialize new components
+        self.material_classifier = MaterialClassifier()
+        self.dimension_extractor = DimensionExtractor()
+        logger.info("Inicializados clasificador y extractor de dimensiones")
         
     def process_pdf(self, pdf_path: str) -> AIExtractionResult:
         """
@@ -97,9 +120,9 @@ class DeepSeekExtractor:
                     logger.debug(f"Page {page_num + 1}: Processing ({len(page_text)} characters)")
                     
                     logger.info(f"Processing page {page_num + 1} with AI...")
-                    
-                    # Extract materials from this page with AI
-                    page_materials, page_cost = self._extract_materials_from_page(
+
+                    # Extract materials using intelligent chunking for dense pages
+                    page_materials, page_cost = self._extract_from_dense_page(
                         page_text, page_num + 1
                     )
                     
@@ -177,66 +200,350 @@ class DeepSeekExtractor:
                     return [], 0.0
         
         return [], 0.0
-    
+
+    def _is_dense_page(self, page_text: str) -> bool:
+        """
+        Detecta si una página necesita chunking debido a alta densidad de materiales
+
+        Args:
+            page_text: Texto de la página
+
+        Returns:
+            bool: True si la página es densa y necesita chunking
+        """
+        # Indicadores de densidad de materiales
+        material_indicators = len(re.findall(r'\b\d+\s+\d+\s+', page_text))  # Patrón cantidad + número
+        table_rows = len(re.findall(r'\n\s*\d{1,3}\s+', page_text))         # Filas numeradas
+        total_length = len(page_text)
+
+        # Material keywords density
+        material_keywords = ['PTR', 'ANGULO', 'PLACA', 'SOLERA', 'LAMINA', 'TUBO', 'CANAL']
+        material_count = sum(page_text.upper().count(keyword) for keyword in material_keywords)
+
+        is_dense = (material_indicators > 40 or
+                   table_rows > 50 or
+                   total_length > 8000 or
+                   material_count > 80)
+
+        if is_dense:
+            logger.info(f"Dense page detected: {material_indicators} material indicators, "
+                       f"{table_rows} table rows, {total_length} chars, {material_count} material keywords")
+
+        return is_dense
+
+    def _chunk_by_row_numbers(self, page_text: str, chunk_size: int = 25) -> List[str]:
+        """
+        Divide página por números de fila secuenciales
+
+        Args:
+            page_text: Texto de la página
+            chunk_size: Número de filas por chunk
+
+        Returns:
+            Lista de chunks de texto
+        """
+        lines = page_text.split('\n')
+        chunks = []
+        current_chunk = []
+        current_row_count = 0
+        header_lines = []
+        in_table = False
+
+        # Identificar encabezados (antes de que empiecen las filas numeradas)
+        for i, line in enumerate(lines):
+            if re.match(r'^\s*\d{1,3}\s+', line.strip()):
+                in_table = True
+                header_lines = lines[:i]  # Guardar encabezados
+                break
+
+        for line in lines:
+            # Si todavía no estamos en tabla, agregar a encabezados
+            if not in_table:
+                if re.match(r'^\s*\d{1,3}\s+', line.strip()):
+                    in_table = True
+                else:
+                    continue
+
+            current_chunk.append(line)
+
+            # Detectar si la línea tiene un número de fila
+            if re.match(r'^\s*\d{1,3}\s+', line.strip()):
+                current_row_count += 1
+
+                # Crear chunk cuando alcance el tamaño deseado
+                if current_row_count >= chunk_size:
+                    # Agregar encabezados al chunk para contexto
+                    chunk_with_headers = header_lines + current_chunk
+                    chunks.append('\n'.join(chunk_with_headers))
+                    current_chunk = []
+                    current_row_count = 0
+
+        # Agregar chunk final si tiene contenido
+        if current_chunk:
+            chunk_with_headers = header_lines + current_chunk
+            chunks.append('\n'.join(chunk_with_headers))
+
+        # Si no se crearon chunks suficientes, usar chunking por longitud como fallback
+        if len(chunks) <= 1:
+            logger.info("Row-based chunking ineffective, falling back to length-based")
+            return self._chunk_by_length(page_text, max_chars=3000, overlap=300)
+
+        # Si hay muy pocos chunks para una página densa, reducir chunk_size
+        elif len(chunks) <= 2 and current_row_count > 50:
+            logger.info(f"Page has {current_row_count} rows but only {len(chunks)} chunks, reducing chunk size")
+            return self._chunk_by_row_numbers(page_text, chunk_size=15)
+
+        logger.info(f"Row-based chunking: {len(chunks)} chunks created")
+        return chunks
+
+    def _chunk_by_material_types(self, page_text: str) -> List[str]:
+        """
+        Divide página por secciones de tipos de material
+
+        Args:
+            page_text: Texto de la página
+
+        Returns:
+            Lista de chunks por tipo de material
+        """
+        # Definir secciones de materiales en orden típico
+        material_sections = [
+            ('PTR', ['PTR']),
+            ('ANGULO', ['ANGULO']),
+            ('SOLERA', ['SOLERA']),
+            ('PLACA', ['PLACA']),
+            ('LAMINA', ['LAMINA']),
+            ('HARDWARE', ['TORNILLO', 'TUERCA', 'REMACHE', 'RONDANA', 'PIJA'])
+        ]
+
+        lines = page_text.split('\n')
+        chunks = {}
+        current_section = 'GENERAL'
+
+        for line in lines:
+            line_upper = line.upper()
+
+            # Determinar sección actual basada en contenido
+            for section_name, keywords in material_sections:
+                if any(keyword in line_upper for keyword in keywords):
+                    current_section = section_name
+                    break
+
+            # Agregar línea a la sección actual
+            if current_section not in chunks:
+                chunks[current_section] = []
+            chunks[current_section].append(line)
+
+        # Convertir a lista de strings, combinando secciones pequeñas
+        result_chunks = []
+        for section_name, section_lines in chunks.items():
+            section_text = '\n'.join(section_lines)
+            if len(section_text.strip()) > 200:  # Solo chunks con contenido sustancial
+                result_chunks.append(section_text)
+
+        logger.info(f"Material-type chunking: {len(result_chunks)} chunks created")
+        return result_chunks
+
+    def _chunk_by_length(self, page_text: str, max_chars: int = 4000, overlap: int = 500) -> List[str]:
+        """
+        Divide página por longitud con overlap para preservar contexto
+
+        Args:
+            page_text: Texto de la página
+            max_chars: Máximo caracteres por chunk
+            overlap: Caracteres de overlap entre chunks
+
+        Returns:
+            Lista de chunks con overlap
+        """
+        if len(page_text) <= max_chars:
+            return [page_text]
+
+        chunks = []
+        start = 0
+
+        while start < len(page_text):
+            end = start + max_chars
+
+            # Buscar un salto de línea natural cerca del final
+            if end < len(page_text):
+                # Buscar hacia atrás por un salto de línea
+                newline_pos = page_text.rfind('\n', start + max_chars - 200, end)
+                if newline_pos > start:
+                    end = newline_pos + 1
+
+            chunk = page_text[start:end]
+            chunks.append(chunk)
+
+            # Siguiente chunk con overlap
+            start = end - overlap if end < len(page_text) else end
+
+        logger.info(f"Length-based chunking: {len(chunks)} chunks created")
+        return chunks
+
+    def _smart_chunk_page(self, page_text: str) -> List[str]:
+        """
+        Aplica la mejor estrategia de chunking basada en el contenido
+
+        Args:
+            page_text: Texto de la página
+
+        Returns:
+            Lista de chunks optimizados
+        """
+        # Detectar número de filas para ajustar chunk_size
+        row_count = len(re.findall(r'\n\s*\d{1,3}\s+', page_text))
+
+        # Estrategia 1: Por filas numeradas (mejor para tablas estructuradas)
+        if row_count > 30:
+            logger.info(f"Using row-based chunking strategy for {row_count} rows")
+            # Ajustar chunk_size basado en densidad de la página
+            if row_count > 80:
+                chunk_size = 15  # Para páginas muy densas como la página 2
+            elif row_count > 50:
+                chunk_size = 20
+            else:
+                chunk_size = 25
+            return self._chunk_by_row_numbers(page_text, chunk_size=chunk_size)
+
+        # Estrategia 2: Por tipos de material (mejor para secciones claras)
+        elif len(re.findall(r'PTR|ANGULO|PLACA|SOLERA|LAMINA', page_text)) > 20:
+            logger.info("Using material-type chunking strategy")
+            return self._chunk_by_material_types(page_text)
+
+        # Estrategia 3: Por longitud con overlap (fallback general)
+        else:
+            logger.info("Using length-based chunking strategy")
+            return self._chunk_by_length(page_text, max_chars=4000, overlap=500)
+
+    def _deduplicate_materials(self, materials: List) -> List:
+        """
+        Elimina materiales duplicados basado en descripción similar
+
+        Args:
+            materials: Lista de materiales extraídos
+
+        Returns:
+            Lista de materiales únicos
+        """
+        if not materials:
+            return materials
+
+        unique_materials = []
+        seen_descriptions = set()
+
+        for material in materials:
+            # Normalizar descripción para comparación
+            desc_normalized = material.description.lower().strip()
+
+            # Normalización menos agresiva para evitar falsos duplicados
+            desc_key = re.sub(r'\s+', ' ', desc_normalized)
+            # Solo remover puntuación común, mantener números y dimensiones
+            desc_key = re.sub(r'[,.;:]', '', desc_key)
+            # Mantener dimensiones importantes como 1/2", 3/8", etc.
+            desc_key = re.sub(r'\s+', ' ', desc_key).strip()
+
+            if desc_key not in seen_descriptions:
+                seen_descriptions.add(desc_key)
+                unique_materials.append(material)
+            else:
+                logger.debug(f"Duplicate material removed: {material.description[:50]}...")
+
+        logger.info(f"Deduplication: {len(materials)} -> {len(unique_materials)} materials")
+        return unique_materials
+
+    def _extract_from_dense_page(self, page_text: str, page_number: int) -> Tuple[List, float]:
+        """
+        Procesa páginas densas usando chunking automático
+
+        Args:
+            page_text: Texto de la página
+            page_number: Número de página
+
+        Returns:
+            Tuple de (materiales_únicos, costo_total)
+        """
+        # Verificar si la página necesita chunking
+        if not self._is_dense_page(page_text):
+            logger.debug(f"Page {page_number} is not dense, using standard processing")
+            return self._extract_materials_from_page(page_text, page_number)
+
+        logger.info(f"Page {page_number} is dense, applying intelligent chunking...")
+
+        # Aplicar chunking inteligente
+        chunks = self._smart_chunk_page(page_text)
+        all_materials = []
+        total_cost = 0.0
+
+        for i, chunk in enumerate(chunks):
+            logger.info(f"Processing chunk {i+1}/{len(chunks)} of page {page_number}")
+            logger.debug(f"Chunk {i+1} size: {len(chunk)} characters")
+
+            try:
+                # Procesar cada chunk individualmente
+                chunk_materials, chunk_cost = self._extract_materials_from_page(chunk, page_number)
+                all_materials.extend(chunk_materials)
+                total_cost += chunk_cost
+
+                logger.info(f"Chunk {i+1}: Found {len(chunk_materials)} materials, cost ${chunk_cost:.4f}")
+
+            except Exception as e:
+                logger.error(f"Error processing chunk {i+1} of page {page_number}: {str(e)}")
+                continue
+
+        # Deduplicar materiales entre chunks
+        unique_materials = self._deduplicate_materials(all_materials)
+
+        logger.info(f"Page {page_number} chunked processing complete: "
+                   f"{len(all_materials)} total -> {len(unique_materials)} unique materials, "
+                   f"total cost ${total_cost:.4f}")
+
+        return unique_materials, total_cost
+
     def _create_extraction_prompt(self, page_text: str, page_number: int) -> str:
-        """Create optimized prompt for material extraction with enhanced dimension detection"""
+        """Create simplified prompt focused on literal text extraction"""
 
-        prompt = f"""Analiza esta página de dibujo técnico de ingeniería y extrae ÚNICAMENTE los materiales de las tablas de lista de materiales.
+        prompt = f"""Extract ALL materials from engineering drawing tables on this page. Copy the exact text as written - do NOT interpret or modify anything.
 
-PÁGINA {page_number}:
+PAGE {page_number}:
 {page_text}
 
-INSTRUCCIONES CRÍTICAS:
-1. BUSCA OBLIGATORIAMENTE ESTAS ESTRUCTURAS DE TABLA:
-   - Columnas: "ITEM#" o "ID" + "CANT." + "Descripción" + "Material"
-   - Columnas: Números secuenciales (1, 2, 3, 4...) + cantidad + descripción de material
-   - Formatos: "01", "02", "E1", "E2", "Pos.", etc. como identificadores
+INSTRUCTIONS:
+1. FIND MATERIAL TABLES with these patterns:
+   - Sequential numbers (01, 02, 03... or 1, 2, 3...)
+   - Quantity column (numbers like 1, 2, 8, 32)
+   - Description column (material names and specs)
 
-2. EXTRACCIÓN OBLIGATORIA:
-   - Si ves "ITEM#", "CANT.", "Descripción" = EXTRAE TODA LA TABLA
-   - Si ves números como 1, 2, 3, 4... seguidos de cantidad y descripción = EXTRAE TODO
-   - Si ves "PTR Cuad.", "Angulo", "Solera", "Placa" = SON MATERIALES VÁLIDOS
+2. EXTRACT EVERYTHING from each table row:
+   - Copy the complete material description EXACTLY as written
+   - Include ALL text from the row (combine multiple columns if needed)
+   - Include ALL numbers, dimensions, codes, and specifications
+   - Include process terms like MAQUINADO, DOBLEZ, CTE ESPECIAL
 
-3. MATERIALES TÍPICOS OBLIGATORIOS:
-   - PTR Cuad. Cal. 11 x 2" (EXTRAER SIEMPRE)
-   - PRT Rect. Cal. 11 x 2" x 1" (EXTRAER SIEMPRE)
-   - PTR Cuad. Cal. 14 x 2-1/4" (EXTRAER SIEMPRE)
-   - Angulo Cal. 3/16" x 2" (EXTRAER SIEMPRE)
-   - Solera Cal. 1/2" x 2" (EXTRAER SIEMPRE)
-   - Cartabon Cal. 1/4" (EXTRAER SIEMPRE)
-   - Tapa (Lamina) Cal. 11 (EXTRAER SIEMPRE)
-   - Placa Cal. 1/4" (EXTRAER SIEMPRE)
+3. SIMPLE RULE for trailing numbers:
+   - If you see large numbers (>50) at the end of material descriptions, INCLUDE them
+   - Examples: "PTR 1-1/2\" ASTM A-500 1496" -> keep "1496"
+   - Examples: "ANGULO 3/16\" x 1-1/2\" ASTM A-36 140 MAQUINADO" -> keep "140"
+   - Examples: "TUBO 1-1/4\" CED.30 ASTM A-36 1203 DOBLEZ" -> keep "1203"
 
-4. PATRONES DE IDENTIFICACIÓN:
-   - "ITEM# CANT. Descripción Material" = TABLA VÁLIDA
-   - Números 1, 2, 3, 4, 5... con cantidades = TABLA VÁLIDA
-   - Texto "PTR", "Angulo", "Solera", "Placa", "Lamina" = MATERIALES VÁLIDOS
+4. COPY ALL MATERIAL TYPES:
+   - Structural: PTR, LAMINA, PLACA, SOLERA, ANGULO, CANAL, TUBO
+   - Hardware: TORNILLO, TUERCA, REMACHE, RONDANA, RODAJA
+   - Others: BANDA, GOMA, PLÁSTICO, everything listed in tables
 
-5. REGLAS DE CONSISTENCIA:
-   - SIEMPRE extrae materiales si encuentras estructura de tabla
-   - NO ignores tablas que contengan materiales estructurales
-   - INCLUYE dimensiones completas en la descripción
-   - NUNCA devuelvas array vacío si hay tabla de materiales visible
-
-FORMATO DE SALIDA (JSON válido):
+OUTPUT FORMAT (JSON only):
 {{
   "materials": [
-    {{"id": "1", "description": "PTR Cuad. Cal. 11 x 2\"", "quantity": 2}},
-    {{"id": "2", "description": "PTR Cuad. Cal. 11 x 2\"", "quantity": 2}},
-    {{"id": "3", "description": "PTR Cuad. Cal. 11 x 2\"", "quantity": 1}}
+    {{"id": "01", "description": "exact text from table", "quantity": number}},
+    {{"id": "02", "description": "exact text from table", "quantity": number}}
   ]
 }}
 
-VERIFICACIÓN FINAL:
-- Si el texto contiene "PTR", "Angulo", "Solera", "Placa" → DEBES extraer materiales
-- Si ves estructura de tabla con números y cantidades → DEBES extraer materiales
-- NUNCA devuelvas array vacío si hay tabla de materiales presente
-- Temperatura = 0.0 para consistencia máxima
-
-Responde SOLO con el JSON, sin explicaciones adicionales."""
+CRITICAL: Do NOT interpret, analyze, or modify the text. Just copy exactly what you see in the tables.
+"""
 
         return prompt
-    
+
     def _make_api_request(self, prompt: str) -> Tuple[str, float]:
         """
         Make request to DeepSeek API (via OpenRouter or direct)
@@ -315,7 +622,7 @@ Responde SOLO con el JSON, sin explicaciones adicionales."""
         try:
             logger.debug(f"Parsing AI response for page {page_number}")
             logger.debug(f"Raw response: {response_text}")
-            
+
             # Clean response text - remove any markdown formatting
             clean_text = response_text.strip()
             if clean_text.startswith("```json"):
@@ -325,11 +632,14 @@ Responde SOLO con el JSON, sin explicaciones adicionales."""
             if clean_text.endswith("```"):
                 clean_text = clean_text[:-3]
             clean_text = clean_text.strip()
-            
+
+            # Fix encoding issues and problematic characters
+            clean_text = self._fix_encoding_issues(clean_text)
+
             logger.debug(f"Cleaned response: {clean_text}")
-            
-            # Parse JSON
-            data = json.loads(clean_text)
+
+            # Parse JSON with robust error handling
+            data = self._safe_json_parse(clean_text)
             logger.debug(f"Parsed JSON data: {data}")
             
             if not isinstance(data, dict):
@@ -353,9 +663,16 @@ Responde SOLO con el JSON, sin explicaciones adicionales."""
                 
                 material_id = str(item.get("id", "")).strip()
                 description = str(item.get("description", "")).strip()
-                
+
                 if not material_id or not description:
                     logger.warning(f"Material {i+1} missing id or description: id='{material_id}', desc='{description}'")
+                    continue
+
+                # Filtrar ensambles y componentes no-materiales
+                assembly_keywords = ['base', 'sub assy', 'assembly', 'assy', 'complete', 'rack complete']
+                desc_lower = description.lower()
+                if any(keyword in desc_lower for keyword in assembly_keywords):
+                    logger.debug(f"Ensamble filtrado: {description}")
                     continue
                 
                 # Parse quantity
@@ -368,12 +685,29 @@ Responde SOLO con el JSON, sin explicaciones adicionales."""
                         logger.debug(f"Could not parse quantity '{qty_raw}' for material {material_id}")
                         pass
                 
+                # Aplicar nuevo flujo: Clasificación + Extracción de dimensiones
+                classification = self._classify_and_extract_dimensions(description)
+
                 material = AIExtractedMaterial(
                     id=material_id,
                     description=description,
                     quantity=quantity,
                     page_number=page_number,
-                    confidence=0.9  # High confidence for AI extraction
+                    confidence=0.9,  # High confidence for AI extraction
+
+                    # Nueva información de clasificación
+                    material_type=classification.get('material_type'),
+                    is_known_material=classification.get('is_known_material', False),
+                    measurement_type=classification.get('measurement_type', 'pieza'),
+
+                    # Dimensiones extraídas
+                    largo=classification.get('largo'),
+                    ancho=classification.get('ancho'),
+                    espesor=classification.get('espesor'),
+
+                    # Metadatos adicionales
+                    dimension_confidence=classification.get('dimension_confidence', 0.0),
+                    classification_confidence=classification.get('classification_confidence', 0.0)
                 )
                 
                 materials.append(material)
@@ -388,7 +722,60 @@ Responde SOLO con el JSON, sin explicaciones adicionales."""
         
         logger.info(f"Parsed {len(materials)} materials from page {page_number}")
         return materials
-    
+
+    def _classify_and_extract_dimensions(self, description: str) -> Dict:
+        """
+        Aplica el nuevo flujo: Clasificación CWS + Extracción de dimensiones
+
+        Args:
+            description: Descripción del material extraída por IA
+
+        Returns:
+            Dict con clasificación y dimensiones extraídas
+        """
+        logger.debug(f"Aplicando nuevo flujo para: '{description}'")
+
+        # Paso 1: Clasificar material con tabla CWS
+        classification = self.material_classifier.classify_material(description)
+
+        result = {
+            'material_type': classification.material_type,
+            'is_known_material': classification.is_known_material,
+            'measurement_type': classification.measurement_type,
+            'classification_confidence': classification.confidence
+        }
+
+        # Paso 2: Extraer dimensiones si es material conocido
+        if classification.is_known_material:
+            logger.debug(f"Material '{classification.material_type}' conocido en CWS - extrayendo dimensiones")
+
+            # Extraer dimensiones con análisis semántico
+            dimensions = self.dimension_extractor.extract_dimensions(
+                description,
+                classification.material_type
+            )
+
+            result.update({
+                'largo': dimensions.largo,
+                'ancho': dimensions.ancho,
+                'espesor': dimensions.espesor,
+                'dimension_confidence': dimensions.confidence
+            })
+
+            logger.debug(f"Dimensiones extraídas: L={dimensions.largo}, A={dimensions.ancho}, E={dimensions.espesor}")
+
+        else:
+            # Material desconocido - transcripción literal sin análisis
+            logger.debug(f"Material desconocido - transcripción literal sin análisis dimensional")
+            result.update({
+                'largo': None,
+                'ancho': None,
+                'espesor': None,
+                'dimension_confidence': 0.0
+            })
+
+        return result
+
     def convert_to_structured_table(self, extraction_result: AIExtractionResult, extract_dimensions: bool = True):
         """
         Convert AI extraction results to structured pandas DataFrame
@@ -403,30 +790,41 @@ Responde SOLO con el JSON, sin explicaciones adicionales."""
         structured_data = []
 
         for material in extraction_result.materials:
-            # Extract dimensions using AI if requested
-            dimensions = {'Largo': 0.0, 'Ancho': 0.0, 'Espesor': 0.0}
-            if extract_dimensions and material.description:
-                raw_dimensions = self._extract_dimensions_from_description(material.description)
-                # Convert string dimensions to float, default to 0.0 if empty or invalid
-                for key in ['Largo', 'Ancho', 'Espesor']:
-                    try:
-                        value = raw_dimensions.get(key, '')
-                        if value and str(value).strip():
-                            dimensions[key] = float(value)
-                        else:
-                            dimensions[key] = 0.0
-                    except (ValueError, TypeError):
-                        dimensions[key] = 0.0
+            # Usar las dimensiones ya extraídas por el nuevo flujo
+            largo = material.largo or 0.0
+            ancho = material.ancho or 0.0
+            espesor = material.espesor or 0.0
 
             structured_data.append({
                 'ID': material.id,
                 'Descripción': material.description,
                 'Cantidad': int(material.quantity) if material.quantity is not None else 1,
                 'Página': material.page_number,
-                'Largo': dimensions['Largo'],
-                'Ancho': dimensions['Ancho'],
-                'Espesor': dimensions['Espesor']
+                'Largo': largo,
+                'Ancho': ancho,
+                'Espesor': espesor,
+
+                # Nueva información de clasificación
+                'Tipo_Material': material.material_type or 'DESCONOCIDO',
+                'Es_Material_CWS': 'Sí' if material.is_known_material else 'No',
+                'Tipo_Medicion': material.measurement_type,
+                'Confianza_Clasificacion': round(material.classification_confidence, 2),
+                'Confianza_Dimensiones': round(material.dimension_confidence, 2)
             })
+
+        # Aplicar validación a los resultados de extracción
+        if structured_data:
+            logger.info(f"Aplicando validación a {len(structured_data)} materiales extraídos")
+            validation_summary = extraction_validator.validate_extraction_batch(structured_data)
+
+            logger.info(f"Validación completada:")
+            logger.info(f"  - Items válidos: {validation_summary['valid_items']}/{validation_summary['total_items']} ({validation_summary['validation_rate']:.1%})")
+            logger.info(f"  - Correcciones aplicadas: {validation_summary['total_corrections']}")
+
+            if validation_summary['critical_issues']:
+                logger.warning(f"  - Problemas críticos detectados: {len(validation_summary['critical_issues'])}")
+                for issue in validation_summary['critical_issues'][:3]:  # Mostrar solo los primeros 3
+                    logger.warning(f"    * ID {issue['id']}: {issue['issue']}")
 
         return pd.DataFrame(structured_data)
 
@@ -534,16 +932,205 @@ Responde SOLO con el JSON, sin explicaciones adicionales."""
             return fraction_str  # Return original if conversion fails
 
     def _get_api_key(self) -> str:
-        """Get API key from environment variable or fallback"""
+        """Get API key from environment variable"""
         import os
 
-        # Try environment variable first
+        # Get API key from environment variable
         api_key = os.getenv('DEEPSEEK_API_KEY')
         if api_key:
             logger.info("Using DeepSeek API key from environment variable")
             return api_key
 
-        # Fallback to hardcoded key (for backwards compatibility)
-        # NOTE: In production, always use environment variables
-        logger.warning("Using fallback hardcoded API key - consider setting DEEPSEEK_API_KEY environment variable")
-        return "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"
+        # No fallback - require environment variable for security
+        error_msg = (
+            "DEEPSEEK_API_KEY environment variable not set. "
+            "Please create a .env file with your API key. "
+            "See .env.example for template."
+        )
+        logger.error(error_msg)
+        raise ValueError(error_msg)
+
+    def _fix_encoding_issues(self, text: str) -> str:
+        """
+        Fix encoding issues and problematic characters in JSON strings
+
+        Args:
+            text: Raw text that may contain encoding issues
+
+        Returns:
+            Cleaned text safe for JSON parsing
+        """
+        import re
+
+        try:
+            # Dictionary of common encoding problems and their fixes
+            encoding_fixes = {
+                # Spanish characters that get corrupted
+                "�": "ñ",  # Most common corruption of ñ
+                "Ángulo": "Angulo",     # Remove accents to avoid JSON issues
+                "ángulo": "angulo",
+                "Lámina": "Lamina",
+                "lámina": "lamina",
+                "múltiple": "multiple",
+                "diámetro": "diametro",
+                "cálculo": "calculo",
+                "diseño": "diseno",
+                "fabricación": "fabricacion",
+                "instalación": "instalacion",
+                "configuración": "configuracion",
+
+                # Mathematical symbols that cause JSON issues
+                "±": "+/-",
+                "°": " grados",
+                "″": '"',  # Double prime to regular quote
+                "′": "'",  # Prime to regular quote
+
+                # Fix corrupted quotes in JSON
+                """: '"',
+                """: '"',
+                "'": "'",
+                "'": "'",
+            }
+
+            # Apply fixes
+            fixed_text = text
+            for bad_char, good_char in encoding_fixes.items():
+                fixed_text = fixed_text.replace(bad_char, good_char)
+
+            # Remove or replace any remaining problematic Unicode characters
+            # Keep only printable ASCII and basic Latin characters
+            fixed_text = re.sub(r'[^\x20-\x7E\xA0-\xFF]', '?', fixed_text)
+
+            # Fix common JSON string termination issues
+            # Look for unterminated strings and try to fix them
+            fixed_text = self._fix_unterminated_strings(fixed_text)
+
+            logger.debug(f"Encoding fixes applied. Original length: {len(text)}, Fixed length: {len(fixed_text)}")
+
+            return fixed_text
+
+        except Exception as e:
+            logger.warning(f"Error fixing encoding issues: {e}")
+            return text  # Return original if fixing fails
+
+    def _fix_unterminated_strings(self, text: str) -> str:
+        """
+        Attempt to fix unterminated strings in JSON
+
+        Args:
+            text: JSON text that may have unterminated strings
+
+        Returns:
+            Fixed JSON text
+        """
+        import re
+
+        try:
+            # Find lines that look like they should end with quotes but don't
+            # Pattern: "some text without closing quote,
+            lines = text.split('\n')
+            fixed_lines = []
+
+            for line in lines:
+                # If line starts with quote but doesn't end properly
+                if '"description":' in line:
+                    # Ensure description field is properly closed
+                    if not line.rstrip().endswith('"') and not line.rstrip().endswith('",'):
+                        # Add closing quote before any trailing comma or bracket
+                        line = re.sub(r'([^"]),?\s*$', r'\1",', line)
+
+                fixed_lines.append(line)
+
+            return '\n'.join(fixed_lines)
+
+        except Exception as e:
+            logger.warning(f"Error fixing unterminated strings: {e}")
+            return text
+
+    def _safe_json_parse(self, text: str) -> dict:
+        """
+        Safely parse JSON with multiple fallback strategies
+
+        Args:
+            text: JSON text to parse
+
+        Returns:
+            Parsed dictionary or empty dict if all attempts fail
+        """
+        import json
+        import re
+
+        # Strategy 0: Clean up corrupted characters first
+        cleaned_text = text.replace('?', '')  # Remove question marks that corrupt JSON
+
+        # Strategy 1: Try direct parsing
+        try:
+            return json.loads(cleaned_text)
+        except json.JSONDecodeError as e:
+            logger.warning(f"Direct JSON parsing failed: {e}")
+            # logger.warning(f"Raw API response (first 500 chars): {text[:500]}")
+
+        # Strategy 2: Try to extract just the materials array
+        try:
+            # Look for the materials array specifically
+            materials_match = re.search(r'"materials"\s*:\s*\[(.*?)\]', text, re.DOTALL)
+            if materials_match:
+                materials_content = materials_match.group(1)
+                # Try to create a valid JSON structure
+                reconstructed = f'{{"materials": [{materials_content}]}}'
+                return json.loads(reconstructed)
+        except Exception as e:
+            logger.warning(f"Materials array extraction failed: {e}")
+
+        # Strategy 3: Try to parse individual material objects
+        try:
+            # Extract individual material objects
+            material_objects = re.findall(r'\{"id".*?"quantity":\s*\d+\}', text, re.DOTALL)
+            if material_objects:
+                # Create materials array from individual objects
+                materials_array = ', '.join(material_objects)
+                reconstructed = f'{{"materials": [{materials_array}]}}'
+                return json.loads(reconstructed)
+        except Exception as e:
+            logger.warning(f"Individual object extraction failed: {e}")
+
+        # Strategy 4: Try to fix common JSON issues
+        try:
+            # Remove common malformed characters and fix quotes
+            cleaned_text = text.strip()
+            if cleaned_text.startswith('```json'):
+                cleaned_text = cleaned_text[7:]
+            if cleaned_text.endswith('```'):
+                cleaned_text = cleaned_text[:-3]
+
+            # Fix single quotes to double quotes
+            cleaned_text = re.sub(r"(?<![\\])'([^']*?)(?<![\\])'", r'"\1"', cleaned_text)
+
+            # Try parsing the cleaned text
+            return json.loads(cleaned_text)
+        except Exception as e:
+            logger.warning(f"Cleaned JSON parsing failed: {e}")
+
+        # Strategy 5: Extract materials even from broken JSON using regex
+        try:
+            # Find material objects using regex pattern matching
+            material_pattern = r'\{"id"\s*:\s*"(\d+)"\s*,\s*"description"\s*:\s*"([^"]+)"\s*,\s*"quantity"\s*:\s*(\d+)\s*\}'
+            matches = re.findall(material_pattern, cleaned_text)
+
+            if matches:
+                materials = []
+                for match in matches:
+                    material = {
+                        "id": match[0],
+                        "description": match[1],
+                        "quantity": int(match[2])
+                    }
+                    materials.append(material)
+                logger.info(f"Regex extraction found {len(materials)} materials")
+                return {"materials": materials}
+        except Exception as e:
+            logger.warning(f"Regex extraction failed: {e}")
+
+        # Strategy 6: Return partial results if available
+        logger.error("All JSON parsing strategies failed. Returning empty result.")
+        return {"materials": []}

@@ -1,0 +1,86 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environment
+venv/
+ENV/
+env/
+.venv
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Temporary analysis scripts (mantener solo validate_all_fixes.py)
+analyze_*.py
+debug_*.py
+test_chunking_*.py
+test_complete_*.py
+test_deepseek_*.py
+test_improved_*.py
+test_mixed_*.py
+test_multi_*.py
+test_new_*.py
+test_page*.py
+test_pattern_*.py
+test_ptr_*.py
+test_streamlit_*.py
+test_tiguan_*.py
+test_totals_*.py
+test_unit_*.py
+test_validation_*.py
+test_dimension_fixes.py
+validate_fixes.py
+quick_*.py
+simulate_*.py
+comprehensive_*.py
+
+# Analysis results
+*.csv
+!requirements.txt
+*.json
+!package.json
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
